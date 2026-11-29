@@ -2,28 +2,27 @@
 const stepTime = 0.5;		// time in hours between interpolated points
 const errorDegrees = 0.25;	// find heading within this number of degrees
 const minPredictionLength = 2;	// minimum distance of leg we can predict for in nm
-var annouceTime = 3000;		// default time in seconds for announcement duration
+var announceTime = 3000;		// default time in seconds for announcement duration
 
 // housekeeping and updates
 const scriptName = "Currents";
-var scriptVersion = 0.1;
+const scriptVersion = 0.1;
 require("pluginVersion")(4.1);
 require("checkForUpdate")(scriptName, scriptVersion, 5, "https://raw.githubusercontent.com/antipole2/Currents/main/version.JSON");
 consoleName(scriptName);
 consolePark();
 
 // extensions
-Route = require("Route");
-Route = extendedRouteConstructor(Route);	// extend Route to handle cb
-contextSubMenu = require("contextSubMenu");
+const Route = extendedRouteConstructor(require("Route"));
+const contextSubMenu = require("contextSubMenu");
 require("mouseEvents");
-announcer = require("announcer")();
+const announcer = require("announcer")();
 
-trace = false;
-traceIteration = false;
+var trace = false;
+var traceIteration = false;
 
 // declarations start
-var mouseId;		// id of the onMouseEvent
+// var mouseId;		// id of the onMouseEvent
 var contexMenuId;	// id of the context menu
 var steerId;		// id of the steer announcement
 var etaId;		// id of the eta announcement
@@ -31,7 +30,7 @@ var showId;		// id of shows
 var cachedRoute = {};	// what it says
 cachedRoute.GUID = false;
 
-mouseId = OCPNonAllMouseEvent(mouseEvent, RIGHT_DOWN, true);
+OCPNonAllMouseEvent(mouseEvent, RIGHT_DOWN, true);
 
 function mouseEvent(click, where, what){
 	// see flowchart in technical description for the logic here
@@ -99,13 +98,13 @@ function routeSelected(what){
 	var route = getRoute(what.GUID);
 	if ((typeof route.name == "undefined") || (route.name== "")){
 		announcer.add("Selected route must have a name", 30);
-		listenForClick();
+		//		listenForClick();
 		return;
 		}
 	var choice = messageBox("Make working copy?", "YesNo", "Currents");
 	switch (choice){
 		case 0:
-		case 1: {announcer("Alert A", 5); return;}
+		case 1: announcer.add("Alert A", 5); return;
 		case 2:  // set up a fresh working copy
 		route.isVisible = false;
 		route.update();	// hide original
@@ -116,13 +115,13 @@ function routeSelected(what){
 		announcer.add("Route '" + route.name + "' created and orginal hidden", 10);
 		break;
 		case 3:
-		announcer.alert("Route '" + route.name + "' ready for current planning", 10);	
+		announcer.add("Route '" + route.name + "' ready for current planning", 10);	
 		}
 	if (route.plannedSpeed == 0){
-		announcer.alert("Route '" + route.name + "' has a planned speed of zero - fix", 10);
+		announcer.add("Route '" + route.name + "' has a planned speed of zero - fix", 10);
 		return;
 		}
-	setETDs(route, fromPoint = 0, route.plannedDeparture);
+	setETDs(route, 0 /* from beginning */);
 	route.cb = createCb("NCP");
 	route.addWithCb();
 	if (trace) print("Route cb: ", route.cb, "\n");	
@@ -137,7 +136,7 @@ function createPrediction(what){
 	//	route.getWithCb(what.GUID);
 	if (route.plannedSpeed == 0){
 		announcer.alert("Route '" + route.name + "' has a planned speed of zero - fix", 10);
-		listenForClick();
+		//***		listenForClick();
 		return;
 		}
 	var waypoints = route.waypoints;
@@ -145,11 +144,12 @@ function createPrediction(what){
 	var legDistance = OCPNgetVectorPP(waypoints[startPoint].position, waypoints[startPoint+1].position).distance;
 	if (legDistance < stepTime*route.plannedSpeed*2){
 		announcer.add("Chosen leg too short - " + Number(legDistance.toFixed(2)) + "nm", 30);
-		listenForClick();
+		//		listenForClick();
 		return;
 		}
-	
-	setETDs(route);
+	var etd = waypoints[startPoint].estimatedDeparture;
+	if (etd == 0) throw("No ETD in createPrediction");
+	setETDs(route, startPoint);
 	if (trace) print("Done setting departure times\n");
 	plan(route, startPoint);	// plan from this point
 	collectGarbage();
@@ -176,8 +176,7 @@ function insertPredicted(what){
 	var start = findPointInWaypoints(waypoints, pcb.fromGUID) + 1; // the start of possible existing points as offset
 	
 	//remove any existing inserted section
-	while (unStashCb(waypoints[start].description).state == "CCB") waypoints.splice(start, 1);	// remove points
-	
+	while (start < waypoints.length && unStashCb(waypoints[start].description).state == "CCB") waypoints.splice(start, 1);	// remove points	
 	var before = waypoints.slice(0, start);
 	var after = waypoints.splice(start);
 	if (trace) print(before[before.length-1].markName, "\n")
@@ -218,8 +217,9 @@ function updatePrediction(what){	// update prediction with real-time position
 	hereWp.position = navigation.position;
 	var time = navigation.fixTime;
 	if (isNaN(navigation.HDT))time = startWp.estimatedDeparture; // must be simulating - pick what is available
-	var headingToTarget  = OCPNgetVectorPP(hereWp.position, endWp.position).bearing;
-	var stw = hereWp.plannedSpeed;
+	//	var headingToTarget  = OCPNgetVectorPP(hereWp.position, endWp.position).bearing;
+	var stw = hereWp.plannedSpeed || route.plannedSpeed;
+	if (stw < 4) stw = 4;
 	var choices = [2.0, (Math.round(stw*2*10))/10];	// round to 1 decimal place
 	var dialog = [
 		{type:"text", value:"Estimate speed through water"},
@@ -228,10 +228,19 @@ function updatePrediction(what){	// update prediction with real-time position
 		];
 	var choice = modalDialogue(dialog);
 	stw = choice[1].value; //now have confirmed value for stw
+	if (!(stw > 0)) {
+		announcer.add("Update predicted using invalid speed through water - program error", 30);
+		return;
+		}
+	var forecast = generatePrediction(hereWp, endWp, stw, stepTime, true /* doCurrents */);
+	if (forecast.length == 0){
+		announcer.add("function 'updatePrediction' did not generate usable forecast", 30); 
+		return;
+		}
 	
-	//	var forecast = generatePrediction(hereWp, endWp, stw, stepTime, doCurrents=true);
 	forecast.unshift(hereWp);	// revised track to pass through where we are
 	if (route.cb.state == "ICC"){ // this is a free-standing prediction
+		route.waypoints = forecast;
 		route.updateWithCb();
 		}
 	else { // This is a section of a route to be replaced
@@ -244,8 +253,9 @@ function updatePrediction(what){	// update prediction with real-time position
 		route.waypoints = points;
 		if (trace) print("Route '", route.name, "' with GUID ", route.GUID, " now has ", route.waypoints.length, " points\n\n");
 		route.updateWithCb();
-		reportETA(points, route.plannedSpeed, time, index+2);
+		displayInfoForRoute(route, before.length); // index is of point after before i.e of where we are now
 		}
+	
 	collectGarbage();
 	}
 
@@ -307,7 +317,7 @@ function resetRoute(what){ // resets route
 		var choice = messageBox("Route has predictions.  Remove and reset?", "YesNo", "Currents");
 		if (choice != 2) return;
 		// we reverse up the waypoints so we can delete some as we go
-		for (var p = waypoints.length-1; p > 1; p--){
+		for (var p = waypoints.length-1; p > 0; p--){
 			if (unStashCb(waypoints[p].description))	waypoints.splice(p, 1);
 			}
 		}
@@ -318,15 +328,16 @@ function resetRoute(what){ // resets route
 			OCPNupdateSingleWaypoint(waypoints[p]);
 			}
 		}
-	setETDs(route);
+	setETDs(route, 0);
 	route.cb.state = "NCP";
 	route.cb.hash = hashOfRoute(route);
 	route.updateWithCb();
 	collectGarbage();
 	}
 
-function deletePrediction(what){	// delete free-sanding prediction
+function deletePrediction(what){// delete free-sanding prediction
 	OCPNdeleteRoute(what.GUID);
+	if (cachedRoute.GUID == what.GUID) cachedRoute.GUID = false;
 	}
 
 function showPredictionInfo(what){
@@ -337,11 +348,7 @@ function showPredictionInfo(what){
 function showRouteInfo(what){
 	var route = getRoute(what.GUID);
 	var prevPoint = getPointBefore(route.waypoints, what);
-	var eta = setETDs(route, prevPoint, route.plannedDeparture);
-	announcer.cancel(etaId);
 	displayInfoForRoute(route, prevPoint);
-	announcer.cancel(etaId);
-	etaId = announcer.add("ETA " + new Date(eta*1000).toUTCString(), annouceTime);	
 	}
 
 
@@ -367,7 +374,11 @@ function plan(route, fromPoint){	// create current predicted legs starting from 
 		return;
 		}
 	if (trace) print("Starting at: ", startWp, "\nEnding at: ", endWp, "\n");
-	var forecast = generatePrediction(startWp, endWp, stw, stepTime, doCurrents=true);
+	var forecast = generatePrediction(startWp, endWp, stw, stepTime, true /* do currents */);
+	if (forecast.length == 0){
+		announcer.add("function 'plan' did not generate usable forecast", 30); 
+		return;
+		}
 	var predicted = new Route();
 	predicted.plannedSpeed = stw;
 	predicted.name = "Predicted";
@@ -388,9 +399,8 @@ function plan(route, fromPoint){	// create current predicted legs starting from 
 		route.cb.state = "HCP";
 		}
 	route.updateWithCb();
-	var eta = setETDs(route, fromPoint = 0, route.plannedDeparture);
-	announcer.cancel(etaId);
-	etaId = announcer.add("ETA " + new Date(eta*1000).toUTCString(), annouceTime);
+	announcer.cancel(steerId);
+	steerId = announcer.add("Steer " + cb.steer + "ºT throughout", 60);
 	}
 
 function generatePrediction(startWp, endWp, stw, stepTime, doCurrents){
@@ -399,7 +409,7 @@ function generatePrediction(startWp, endWp, stw, stepTime, doCurrents){
 	var steer = targetBearing;
 	for (var iteration = 1; iteration <= 4; iteration++){	// we iterate to tune the outcome
 		var forecast = createForecastSegment(startWp, endWp, steer, stw, stepTime, doCurrents, iteration);
-		
+		if (forecast.length < 2) return [];
 		if (false){	// only when debugging
 			print("Forecast has ", forecast.length, " points\n");
 			// we will display each iteration
@@ -412,8 +422,9 @@ function generatePrediction(startWp, endWp, stw, stepTime, doCurrents){
 			OCPNaddRoute(predicted);
 			}
 		var newBearing = OCPNgetVectorPP(startWp.position, forecast[forecast.length-1].position).bearing;
-		var error = targetBearing - newBearing;
+		var error = angleDifference(targetBearing, newBearing);
 		if (traceIteration) print("Iteration ", iteration, " target bearing ", steer, "\tended with ", newBearing, " error: ", error,"\n");
+//		Math.abs(angleDifference(finalVector.bearing, vectorToEndWp.bearing)) > 90
 		if (Math.abs(error) <= errorDegrees) break; // ************************
 		steer += error;
 		if (steer > 360) steer -= 360;
@@ -427,10 +438,10 @@ function generatePrediction(startWp, endWp, stw, stepTime, doCurrents){
 	if ((vectorToEndWp.distance < stw*stepTime/2) // less than half a step)
 		|| (Math.abs(finalVector.bearing - vectorToEndWp.bearing) > 90)){	// limit in change of direction (degrees)
 		if (trace) print("Dropping last point\n");
-		forecast.pop();	// drop last point
+		if (forecast.length > 2) forecast.pop();	// drop last point
 		}
-//	announcer.cancel(steerId);
-//	steerId = announcer.add("Course to steer " + steer.toFixed(0) + "ºT though the water", 6000);
+	//	announcer.cancel(steerId);
+	//	steerId = announcer.add("Course to steer " + steer.toFixed(0) + "ºT though the water", 6000);
 	return forecast;
 	}
 
@@ -479,7 +490,7 @@ function createForecastSegment(startWp, targetWp, steer, stw, stepTime, doCurren
 	var overallVector = OCPNgetVectorPP(startWp.position, targetWp.position);
 	var distanceToGo = overallVector.distance;
 	var stepVector = {bearing:steer, distance: stw*stepTime};
-	var halfStepVector = {bearing: stepVector.bearing, distance: stepVector.distance/2};
+	//***	var halfStepVector = {bearing: stepVector.bearing, distance: stepVector.distance/2};
 	var lastWp = startWp;
 	var step = 0;
 	var missingCurrent = 0;
@@ -512,13 +523,14 @@ function createForecastSegment(startWp, targetWp, steer, stw, stepTime, doCurren
 				//				var stepLegTime = (nextWp.estimatedDeparture - lastWp.estimatedDeparture)/(60*60);	// in hours
 				currentVector = {bearing: current.direction, distance: (current.speed * stepTime)};
 				lastCurrentVector = currentVector; // remember in case next is missing
+				missingCurrent = 0;	// reset count
 				}
 			else {
 				currentVector = lastCurrentVector;	// use last instead
 				if (iteration == 1){
 					announcer.add(current, 60);
 					}
-				if (missingCurrent++ > missingCurrentLimit){
+				if (++missingCurrent > missingCurrentLimit){
 					announcer.add("More than ", missingCurrentLimit, " missing currents - abandoning forecast", 60);
 					return forecast;
 					}
@@ -541,11 +553,11 @@ function createForecastSegment(startWp, targetWp, steer, stw, stepTime, doCurren
 	return(forecast);
 	}
 
-function setETDs(route, startPoint, startTime){
+function setETDs(route, startPoint /*, startTime */){
 	// set the EDT times in a route
 	// returns arrival time in seconds
 	var routeSpeed = route.plannedSpeed;
-	var legSpeed;
+	//	var legSpeed;
 	var arrivalTime;
 	var stepSeconds = stepTime*60*60;
 	var waypoints = route.waypoints;
@@ -562,9 +574,8 @@ function setETDs(route, startPoint, startTime){
 			var legSpeed = (waypoints[p].plannedSpeed == 0) ? routeSpeed : waypoints[p].plannedSpeed;
 			var legLength = OCPNgetVectorPP(waypoints[p-1].position, waypoints[p].position).distance;
 			arrivalTime = waypoints[p].estimatedDeparture = waypoints[p-1].estimatedDeparture + legLength/legSpeed*60*60;
-			// print(p, "\tspeed:", legSpeed, "\tlength", legLength, "\ttime", new Date(arrivalTime*1000).toUTCString(), "\n");
+			if (trace) print(p, "\tLength: ", legLength, "\tSpeed: ", legSpeed, "\tETD: ", waypoints[p].estimatedDeparture, "\n");
 			}
-		if (trace) print(p, "\tLength: ", legLength, "\tSpeed: ", legSpeed, "\tETD: ", waypoints[p].estimatedDeparture, "\n");
 		OCPNupdateSingleWaypoint(waypoints[p]);
 		}
 	return arrivalTime;
@@ -587,41 +598,42 @@ function havePredictions(waypoints){	// check if waypoints include predictions;
 	}
 
 function hasCustomSpeed(points){ // check if includes custom speeds
-	var found = false;
+	//***	var found = false;
 	var p; var len;
 	for (p = 0, len = points.length; p < len; p++){		if (points[p].plannedSpeed != 0) return true;
 		}
 	return false}
 
-function getETA(waypoints, plannedSpeed, startTime, fromIndex){
-	// planned speed - route planned speed as default
-	// startTime - time from which we start
-	// index from which to calculate
-	var eta = startTime;
-	var p; var len;
-	for (p = 0, len = waypoints.length-1; p < len; p++){ // NB this omits last  
-		var stw = waypoints[p].plannedSpeed;	// speed through water
-		if (stw == 0) stw = plannedSpeed;
-		if (!unStashCb(waypoints[p].description)){ // not a prediction
-			var distance = OCPNgetVectorPP(waypoints[p].position, waypoints[p+1].position).distance;
-			eta += distance/stw*60*60;
-			}
-		else {	// this is predicted leg
-			eta += stepTime*60*60;
-			}
-		}
-	return eta;
-	}
+/*function getETA(waypoints, plannedSpeed, startTime, fromIndex){
+// planned speed - route planned speed as default
+// startTime - time from which we start
+// fromIndex from which to calculate
+var eta = startTime;
+var p; var len;
+for (p = fromIndex, len = waypoints.length-1; p < len; p++){ // NB this omits last  
+var stw = waypoints[p].plannedSpeed;	// speed through water
+if (stw == 0) stw = plannedSpeed;
+if (!unStashCb(waypoints[p].description)){ // not a prediction
+var distance = OCPNgetVectorPP(waypoints[p].position, waypoints[p+1].position).distance;
+eta += distance/stw*60*60;
+}
+else {	// this is predicted leg
+eta += stepTime*60*60;
+}
+}
+return eta;
+}
+*/
 
 function displayInfoForRoute(route, fromPoint){
 	var waypoints = route.waypoints;
-/*	var startTime = waypoints[0].estimatedDeparture;
+	/*	var startTime = waypoints[0].estimatedDeparture;
 	var endTime = waypoints[waypoints.length-1].estimatedDeparture;
 	var duration = (endTime - startTime)/(60*60);	// in hours
 	var message = argsToString("Route from ",
-		new Date(startTime*1000).toUTCString()," to ",
-		new Date(endTime*1000).toUTCString()," (", duration.toFixed(2), "hrs)\n");
-*/
+	new Date(startTime*1000).toUTCString()," to ",
+	new Date(endTime*1000).toUTCString()," (", duration.toFixed(2), "hrs)\n");
+	*/
 	var cb = unStashCb(waypoints[fromPoint].description);
 	var message = "";
 	if (cb){message += "Steer " + cb.steer + "ºT throughout predicted section";}
@@ -630,12 +642,16 @@ function displayInfoForRoute(route, fromPoint){
 		message += "Bearing to next routepoint: " + vector.bearing.toFixed(0) + "ºT";
 		}
 	announcer.cancel(showId);
+	announcer.cancel(steerId);
 	showId = announcer.add(message, 3000);
+	var eta = setETDs(route, fromPoint);
+	announcer.cancel(etaId);
+	etaId = announcer.add("ETA " + new Date(eta*1000).toUTCString(), announceTime);
 	}
 
 function displayInfoForPrediction(route){
 	var waypoints = route.waypoints;
-	var startTime = waypoints[0].estimatedDeparture;
+	var startTime = waypoints[0].estimatedDeparture - stepTime*60*60; // time before heading to fisrt predicted point
 	var endTime = waypoints[waypoints.length-1].estimatedDeparture;
 	var duration = stepTime * waypoints.length;
 	var cb = unStashCb(waypoints[0].description);
@@ -645,11 +661,14 @@ function displayInfoForPrediction(route){
 		new Date(endTime*1000).toUTCString()," (", duration, "hrs)\n",
 		"Steer ", steer, "ºT throughout");
 	announcer.cancel(showId);
+	announcer.cancel(steerId);
+	announcer.cancel(etaId);
 	showId = announcer.add(message, 3000);
 	}
 
 function getPointBefore(waypoints, position){
-	// Return index of waypoint before the closest segment	
+	// Return index of waypoint before the closest segment
+	if (waypoints.length <= 2) return 0;
 	var maxDistance = Number.MAX_VALUE;
 	var pBefore;
 	var len;
@@ -688,14 +707,16 @@ function getPointBefore(waypoints, position){
 	return pBefore;
 	}
 
+/*
 function currentVectorToString(vector){
-	if (trace) print(vector, "\n");
-	// format vector as nice string for display
-	var result = {};
-	result.distance = vector.distance.toFixed(2);	
-	if (vector.distance != 0) result.bearing = vector.bearing.toFixed(1);
-	return JSON.stringify(result);
-	}
+if (trace) print(vector, "\n");
+// format vector as nice string for display
+var result = {};
+result.distance = vector.distance.toFixed(2);	
+if (vector.distance != 0) result.bearing = vector.bearing.toFixed(1);
+return JSON.stringify(result);
+}
+*/
 
 function extendedRouteConstructor(Route){	// returns extended Route constructor
 	// adds cb attribute amd methods to stash or unstash it from the description field
@@ -715,6 +736,7 @@ function extendedRouteConstructor(Route){	// returns extended Route constructor
 		this.cb.hash = hashOfRoute(this);
 		this.description = stashCb(this.description, this.cb);
 		cachedRoute = this;
+		onSeconds(expireCache, 1.5);
 		return this.update();
 		}
 	
@@ -722,6 +744,7 @@ function extendedRouteConstructor(Route){	// returns extended Route constructor
 		this.cb.hash = hashOfRoute(this);
 		this.description = stashCb(this.description, this.cb);
 		cachedRoute = this;
+		onSeconds(expireCache, 1.5);
 		return this.add(this.GUID);
 		}
 	
@@ -740,8 +763,17 @@ function getRoute(guid){ // fetches route - maybe from cache
 	return route;
 	}
 
+function expireCache(){
+	cachedRoute.GUID = false;
+	}
+
 function flip(direction){
 	return((direction >= 180) ? direction - 180 : direction + 180);
+	}
+
+function angleDifference(a, b) {
+	var d = (a - b + 540) % 360 - 180;
+	return d;
 	}
 
 function copyObject(what){
